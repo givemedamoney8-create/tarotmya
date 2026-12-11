@@ -1,8 +1,11 @@
 import asyncio
+import logging
 import os
 from aiohttp import web
 from google import genai
+from google.genai.errors import APIError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
@@ -10,9 +13,13 @@ from telegram.ext import (
     ContextTypes,
 )
 
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 PORT = int(os.environ.get("PORT", "10000"))
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -58,6 +65,38 @@ def build_keyboard(page: int = 0) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+async def generate_reading_with_retry(prompt: str) -> str:
+    delays = [2, 5, 10]
+    last_error = None
+
+    for attempt in range(len(delays) + 1):
+        try:
+            response = await client.aio.models.generate_content(
+                model=MODEL_NAME,
+                contents=prompt,
+            )
+            if response.text:
+                return response.text.strip()
+        except APIError as e:
+            last_error = e
+            logger.warning("Gemini APIError (attempt %s): %s", attempt + 1, e)
+            if getattr(e, "code", None) == 429 and attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
+                continue
+            break
+        except Exception as e:
+            last_error = e
+            logger.exception("Unexpected error calling Gemini (attempt %s): %s", attempt + 1, e)
+            if attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
+                continue
+            break
+
+    if last_error and getattr(last_error, "code", None) == 429:
+        return "⏳ ယခုအချိန် Free AI quota ခဏပြည့်သွားပါသည်။ ၁ မိနစ်ခန့်စောင့်ပြီး ထပ်မေးကြည့်ပါ။"
+    return "⚠️ ယခုအချိန် AI ဘက်က ခဏနှောင့်နှေးနေပါသည်။ ခဏနေ ပြန်ရွေးကြည့်ပါ။"
+
+
 async def tarot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
@@ -77,7 +116,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     data = query.data or ""
     if data.startswith("page:"):
         page = int(data.split(":")[1])
-        await query.edit_message_reply_markup(reply_markup=build_keyboard(page=page))
+        try:
+            await query.edit_message_reply_markup(reply_markup=build_keyboard(page=page))
+        except BadRequest as e:
+            if "message is not modified" not in str(e).lower():
+                logger.warning("Page edit BadRequest: %s", e)
         return
 
     if data.startswith("pick:"):
@@ -90,23 +133,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             f"မေးသူ: {user_name}\n"
             f"ရွေးချယ်ခဲ့သော နံပါတ်: #{num}\n"
             f"Tarot ကတ်: {card_name}\n"
-            f"အဖြေကို မြန်မာဘာသာဖြင့် ဖော်ဖော်ရွေရွေ၊ အပျော်တမ်းဟန်ဖြင့် အတိုချုံး (စာပိုဒ် ၂-၃ ခုခန့်) ဟောပေးပါ။ "
-            f"အဆုံးတွင် အပျော်တမ်းသာဖြစ်ကြောင်း တစ်ကြောင်းထည့်ပါ။"
+            f"စာကြောင်း ၄-၅ ကြောင်းထက် မပိုဘဲ မြန်မာဘာသာဖြင့် ဖော်ဖော်ရွေရွေ အတိုချုံး ဟောပေးပါ။ "
+            f"အဆုံးတွင် အပျော်တမ်းသာဖြစ်ကြောင်း တိုတိုထည့်ပါ။"
         )
+
+        reading = await generate_reading_with_retry(prompt)
+        final_text = f"✨ *{user_name}* ရွေးချယ်ခဲ့သော နံပါတ် *#{num}* ({card_name})\n\n{reading}"
 
         try:
-            response = await client.aio.models.generate_content(
-                model="gemini-3.8-flash",
-                contents=prompt,
-            )
-            reading = response.text or "ယခုအချိန် ဗေဒင်အဖြေ ထုတ်မရသေးပါ၊ ခဏနေ ပြန်ကြိုးစားကြည့်ပါ။"
-        except Exception:
-            reading = "⚠️ ယခုအချိန် AI quota သို့မဟုတ် network ကြောင့် ခဏနှောင့်နှေးနေပါသည်။ ခဏနေ ပြန်ရွေးကြည့်ပါ။"
-
-        await query.edit_message_text(
-            text=f"✨ *{user_name}* ရွေးချယ်ခဲ့သော နံပါတ် *#{num}* ({card_name})\n\n{reading}",
-            parse_mode="Markdown",
-        )
+            await query.edit_message_text(text=final_text, parse_mode="Markdown")
+        except BadRequest as e:
+            if "message is not modified" not in str(e).lower():
+                logger.warning("Edit text BadRequest: %s", e)
 
 
 async def health_handler(request: web.Request) -> web.Response:
