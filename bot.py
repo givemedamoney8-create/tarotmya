@@ -42,6 +42,15 @@ RANKS = [
 ]
 TAROT_78 = MAJOR_CARDS + [f"{r} of {s}" for s in SUITS for r in RANKS]
 
+# Distinct visual themes per card/suit so every card looks unique
+THEMES = [
+    {"bg": (24, 18, 48), "accent": (235, 190, 85), "sub": (165, 145, 220), "sigil": "☀"},
+    {"bg": (18, 36, 48), "accent": (95, 215, 200), "sub": (135, 195, 210), "sigil": "◈"},
+    {"bg": (48, 18, 34), "accent": (240, 125, 155), "sub": (215, 150, 175), "sigil": "❖"},
+    {"bg": (42, 28, 16), "accent": (245, 165, 75), "sub": (215, 180, 130), "sigil": "✦"},
+    {"bg": (20, 42, 28), "accent": (125, 220, 140), "sub": (155, 205, 165), "sigil": "❖"},
+]
+
 
 def load_font(size: int):
     if os.path.exists(FONT_PATH):
@@ -50,6 +59,12 @@ def load_font(size: int):
         except Exception as e:
             logger.warning("Failed to load font %s: %s", FONT_PATH, e)
     return ImageFont.load_default()
+
+
+def ascii_fallback(text: str, default: str = "Member") -> str:
+    cleaned = "".join(ch if ord(ch) < 128 else " " for ch in text)
+    cleaned = " ".join(cleaned.split()).strip()
+    return cleaned if cleaned else default
 
 
 def build_keyboard(page: int = 0) -> InlineKeyboardMarkup:
@@ -78,66 +93,61 @@ def build_keyboard(page: int = 0) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def create_tarot_card_image(num: int, card_name: str, user_name: str, summary_line: str) -> io.BytesIO:
+def create_tarot_card_image(num: int, card_name: str, user_name: str) -> io.BytesIO:
     width, height = 720, 1020
-    bg_color = (22, 18, 42)
-    border_color = (218, 178, 86)
-    inner_border = (120, 95, 48)
-    gold_text = (245, 210, 115)
-    white_text = (242, 240, 248)
-    soft_text = (195, 190, 215)
+    theme = THEMES[(num - 1) % len(THEMES)]
+
+    bg_color = theme["bg"]
+    border_color = theme["accent"]
+    sub_color = theme["sub"]
+    sigil = theme["sigil"]
+    white_text = (245, 244, 250)
 
     img = Image.new("RGB", (width, height), color=bg_color)
     draw = ImageDraw.Draw(img)
 
-    # Outer and inner tarot card frames
-    draw.rectangle([28, 28, width - 28, height - 28], outline=border_color, width=4)
-    draw.rectangle([44, 44, width - 44, height - 44], outline=inner_border, width=2)
+    # Outer and inner frames
+    draw.rectangle([28, 28, width - 28, height - 28], outline=border_color, width=5)
+    draw.rectangle([46, 46, width - 46, height - 46], outline=sub_color, width=2)
 
-    font_small = load_font(24)
-    font_num = load_font(64)
-    font_card = load_font(38)
-    font_body = load_font(26)
+    font_small = load_font(22)
+    font_num = load_font(62)
+    font_card = load_font(36)
+    font_sigil = load_font(72)
 
     arcana_label = "MAJOR ARCANA" if num <= 22 else "MINOR ARCANA"
+    safe_picker = ascii_fallback(user_name, "Member")
 
-    draw.text((width // 2, 95), arcana_label, fill=soft_text, font=font_small, anchor="mm")
-    draw.text((width // 2, 175), f"CARD #{num}", fill=gold_text, font=font_num, anchor="mm")
+    draw.text((width // 2, 100), arcana_label, fill=sub_color, font=font_small, anchor="mm")
+    draw.text((width // 2, 180), f"CARD #{num}", fill=border_color, font=font_num, anchor="mm")
 
-    # Center emblem circle
-    cx, cy, r = width // 2, 340, 95
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=border_color, width=3)
-    draw.ellipse([cx - r + 14, cy - r + 14, cx + r - 14, cy + r - 14], outline=inner_border, width=1)
-    draw.text((cx, cy), "✦", fill=gold_text, font=font_num, anchor="mm")
+    # Unique geometric emblem per card number
+    cx, cy, r = width // 2, 355, 110
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=border_color, width=4)
+    if num % 3 == 0:
+        draw.rectangle([cx - 68, cy - 68, cx + 68, cy + 68], outline=sub_color, width=2)
+    elif num % 3 == 1:
+        draw.polygon([(cx, cy - 78), (cx + 78, cy), (cx, cy + 78), (cx - 78, cy)], outline=sub_color)
+    else:
+        draw.ellipse([cx - 72, cy - 72, cx + 72, cy + 72], outline=sub_color, width=2)
+
+    draw.text((cx, cy), sigil, fill=border_color, font=font_sigil, anchor="mm")
 
     wrapped_card = "\n".join(textwrap.wrap(card_name, width=24))
     draw.multiline_text(
-        (width // 2, 505),
+        (width // 2, 545),
         wrapped_card,
         fill=white_text,
         font=font_card,
         anchor="mm",
         align="center",
-        spacing=8,
-    )
-
-    draw.line([(90, 585), (width - 90, 585)], fill=inner_border, width=2)
-
-    user_line = f"Picker: {user_name}"
-    draw.text((width // 2, 630), user_line, fill=gold_text, font=font_small, anchor="mm")
-
-    wrapped_summary = "\n".join(textwrap.wrap(summary_line, width=36))
-    draw.multiline_text(
-        (width // 2, 765),
-        wrapped_summary,
-        fill=white_text,
-        font=font_body,
-        anchor="mm",
-        align="center",
         spacing=10,
     )
 
-    draw.text((width // 2, height - 85), "For Fun • Tarot 78", fill=soft_text, font=font_small, anchor="mm")
+    draw.line([(95, 645), (width - 95, 645)], fill=sub_color, width=2)
+    draw.text((width // 2, 710), f"Selected by: {safe_picker}", fill=border_color, font=font_small, anchor="mm")
+    draw.text((width // 2, 760), f"Number: {num} / 78", fill=white_text, font=font_small, anchor="mm")
+    draw.text((width // 2, height - 85), "Tarot 78 • Group Fun", fill=sub_color, font=font_small, anchor="mm")
 
     buf = io.BytesIO()
     buf.name = f"tarot_{num}.png"
@@ -219,12 +229,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
 
         reading = await generate_reading_with_retry(prompt)
-        summary_line = reading.splitlines()[0] if reading else card_name
         photo_buf = create_tarot_card_image(
             num=num,
             card_name=card_name,
             user_name=user_name,
-            summary_line=summary_line[:120],
         )
 
         caption_text = (
