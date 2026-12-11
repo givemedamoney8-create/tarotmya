@@ -1,9 +1,12 @@
 import asyncio
+import io
 import logging
 import os
+import textwrap
 from aiohttp import web
 from google import genai
 from google.genai.errors import APIError
+from PIL import Image, ImageDraw, ImageFont
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -20,6 +23,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 PORT = int(os.environ.get("PORT", "10000"))
 MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+FONT_PATH = os.environ.get("MYANMAR_FONT_PATH", "fonts/NotoSansMyanmar-Regular.ttf")
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -37,6 +41,15 @@ RANKS = [
     "Eight", "Nine", "Ten", "Page", "Knight", "Queen", "King",
 ]
 TAROT_78 = MAJOR_CARDS + [f"{r} of {s}" for s in SUITS for r in RANKS]
+
+
+def load_font(size: int):
+    if os.path.exists(FONT_PATH):
+        try:
+            return ImageFont.truetype(FONT_PATH, size=size)
+        except Exception as e:
+            logger.warning("Failed to load font %s: %s", FONT_PATH, e)
+    return ImageFont.load_default()
 
 
 def build_keyboard(page: int = 0) -> InlineKeyboardMarkup:
@@ -63,6 +76,74 @@ def build_keyboard(page: int = 0) -> InlineKeyboardMarkup:
         rows.append(nav)
 
     return InlineKeyboardMarkup(rows)
+
+
+def create_tarot_card_image(num: int, card_name: str, user_name: str, summary_line: str) -> io.BytesIO:
+    width, height = 720, 1020
+    bg_color = (22, 18, 42)
+    border_color = (218, 178, 86)
+    inner_border = (120, 95, 48)
+    gold_text = (245, 210, 115)
+    white_text = (242, 240, 248)
+    soft_text = (195, 190, 215)
+
+    img = Image.new("RGB", (width, height), color=bg_color)
+    draw = ImageDraw.Draw(img)
+
+    # Outer and inner tarot card frames
+    draw.rectangle([28, 28, width - 28, height - 28], outline=border_color, width=4)
+    draw.rectangle([44, 44, width - 44, height - 44], outline=inner_border, width=2)
+
+    font_small = load_font(24)
+    font_num = load_font(64)
+    font_card = load_font(38)
+    font_body = load_font(26)
+
+    arcana_label = "MAJOR ARCANA" if num <= 22 else "MINOR ARCANA"
+
+    draw.text((width // 2, 95), arcana_label, fill=soft_text, font=font_small, anchor="mm")
+    draw.text((width // 2, 175), f"CARD #{num}", fill=gold_text, font=font_num, anchor="mm")
+
+    # Center emblem circle
+    cx, cy, r = width // 2, 340, 95
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=border_color, width=3)
+    draw.ellipse([cx - r + 14, cy - r + 14, cx + r - 14, cy + r - 14], outline=inner_border, width=1)
+    draw.text((cx, cy), "✦", fill=gold_text, font=font_num, anchor="mm")
+
+    wrapped_card = "\n".join(textwrap.wrap(card_name, width=24))
+    draw.multiline_text(
+        (width // 2, 505),
+        wrapped_card,
+        fill=white_text,
+        font=font_card,
+        anchor="mm",
+        align="center",
+        spacing=8,
+    )
+
+    draw.line([(90, 585), (width - 90, 585)], fill=inner_border, width=2)
+
+    user_line = f"Picker: {user_name}"
+    draw.text((width // 2, 630), user_line, fill=gold_text, font=font_small, anchor="mm")
+
+    wrapped_summary = "\n".join(textwrap.wrap(summary_line, width=36))
+    draw.multiline_text(
+        (width // 2, 765),
+        wrapped_summary,
+        fill=white_text,
+        font=font_body,
+        anchor="mm",
+        align="center",
+        spacing=10,
+    )
+
+    draw.text((width // 2, height - 85), "For Fun • Tarot 78", fill=soft_text, font=font_small, anchor="mm")
+
+    buf = io.BytesIO()
+    buf.name = f"tarot_{num}.png"
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
 
 
 async def generate_reading_with_retry(prompt: str) -> str:
@@ -133,18 +214,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             f"မေးသူ: {user_name}\n"
             f"ရွေးချယ်ခဲ့သော နံပါတ်: #{num}\n"
             f"Tarot ကတ်: {card_name}\n"
-            f"စာကြောင်း ၄-၅ ကြောင်းထက် မပိုဘဲ မြန်မာဘာသာဖြင့် ဖော်ဖော်ရွေရွေ အတိုချုံး ဟောပေးပါ။ "
-            f"အဆုံးတွင် အပျော်တမ်းသာဖြစ်ကြောင်း တိုတိုထည့်ပါ။"
+            f"စာကြောင်း ၃-၄ ကြောင်းထက် မပိုဘဲ မြန်မာဘာသာဖြင့် ဖော်ဖော်ရွေရွေ အတိုချုံး ဟောပေးပါ။ "
+            f"စာလုံးရေ ၇၀၀ အတွင်းသာ ရေးပါ။ အဆုံးတွင် အပျော်တမ်းသာဖြစ်ကြောင်း တိုတိုထည့်ပါ။"
         )
 
         reading = await generate_reading_with_retry(prompt)
-        final_text = f"✨ *{user_name}* ရွေးချယ်ခဲ့သော နံပါတ် *#{num}* ({card_name})\n\n{reading}"
+        summary_line = reading.splitlines()[0] if reading else card_name
+        photo_buf = create_tarot_card_image(
+            num=num,
+            card_name=card_name,
+            user_name=user_name,
+            summary_line=summary_line[:120],
+        )
 
-        try:
-            await query.edit_message_text(text=final_text, parse_mode="Markdown")
-        except BadRequest as e:
-            if "message is not modified" not in str(e).lower():
-                logger.warning("Edit text BadRequest: %s", e)
+        caption_text = (
+            f"✨ *{user_name}* ရွေးချယ်ခဲ့သော နံပါတ် *#{num}* ({card_name})\n\n{reading}"
+        )[:1020]
+
+        if query.message:
+            await query.message.reply_photo(
+                photo=photo_buf,
+                caption=caption_text,
+                parse_mode="Markdown",
+            )
 
 
 async def health_handler(request: web.Request) -> web.Response:
